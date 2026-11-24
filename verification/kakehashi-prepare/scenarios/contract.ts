@@ -1,8 +1,9 @@
 // Does kakehashi accept what the package answers? Generated Nix strings and
 // Markdown HTML blocks -- indentation of every kind, blank and whitespace-only
-// lines, interpolations opening, inside and ending lines or spanning several,
-// two strings combined into one document, LF, CRLF and lone CR -- are opened
-// one by one. For each, the text the downstream server is sent must be the
+// lines, interpolations opening, inside and ending lines or spanning several
+// (those opening a host line at column 0 among them: gaps of no width in the
+// virtual document), two strings combined into one document, LF, CRLF and
+// lone CR -- are opened one by one. For each, the text the downstream server is sent must be the
 // request's segments with the package's answer applied. A refused answer
 // shows as a document that is never sent.
 //
@@ -254,21 +255,20 @@ export async function runContract(report: Report, options: ContractOptions): Pro
       }
       session.closeDocument(document);
     }
-    // Which interpolations are gaps the peer can fill? One after text on its
-    // line is, and so is one after the line's indentation, which a Nix
-    // string injects. One with nothing injected before it on its host line
-    // is stripped as a line prefix is: the protocol document records it as
-    // the one gap with nothing left to present.
-    const scenario = "an interpolation is presented as a gap";
-    const interpolations: readonly (readonly [string, string])[] = [
-      ["after text on its line", "echo ${pkgs.hello}"],
-      ["after the line's indentation", "    ${pkgs.hello}/bin/hello"],
-      ["opening a host line", "${pkgs.hello}/bin/hello"],
+    // Which interpolations are gaps the peer can fill? Every one: after
+    // text on its line, after the line's indentation (which a Nix string
+    // injects), and opening a host line, where the virtual document holds
+    // nothing for it and the gap has no width. Each takes the placeholder
+    // the peer's rule gives a bash interpolation, `0`.
+    const interpolations: readonly (readonly [string, string, string])[] = [
+      ["after text on its line", "echo ${pkgs.hello}", "    echo first\necho 0\n"],
+      ["after the line's indentation", "    ${pkgs.hello}/bin/hello", "echo first\n0/bin/hello\n"],
+      ["opening a host line", "${pkgs.hello}/bin/hello", "    echo first\n0/bin/hello\n"],
     ];
-    for (const [variant, line] of interpolations) {
-      const text = `{ pkgs }:\n{\n  s = /* bash */ ''\n    echo first\n${line}\n  '';\n}\n`;
-      const name = `interpolation-${variant.replaceAll(/[^a-z]+/g, "-")}.nix`;
-      const document = session.open(name, "nix", text);
+    const nix = (first: string, line: string): string =>
+      `{ pkgs }:\n{\n  s = /* bash */ ''\n    ${first}\n${line}\n  '';\n}\n`;
+    /** The request about `document`'s bash, and the text its server holds. */
+    const prepared = async (document: { uri: string }) => {
       const request = await session.client.waitFor(
         () =>
           session
@@ -280,16 +280,137 @@ export async function runContract(report: Report, options: ContractOptions): Pro
             ),
         options.patienceMs,
       );
+      const uri = request?.params?.textDocument.uri ?? "";
+      const text = await session.client.waitFor(
+        () => session.downstreamTexts().findLast((sent) => sent.uri === uri)?.text,
+        options.patienceMs,
+      );
+      return { request, text };
+    };
+    for (const [variant, line, expected] of interpolations) {
+      const name = `interpolation-${variant.replaceAll(/[^a-z]+/g, "-")}.nix`;
+      const document = session.open(name, "nix", nix("echo first", line));
+      const { request, text } = await prepared(document);
       const gaps = (request?.params?.segments ?? []).filter((segment) => segment.type === "gap");
       report.check(
         GROUP,
-        scenario,
+        "an interpolation is presented as a gap",
         variant,
         JSON.stringify(["${pkgs.hello}"]),
         JSON.stringify(gaps.map((gap) => gap.content)),
       );
+      report.check(
+        GROUP,
+        "an interpolation takes the peer's placeholder",
+        variant,
+        JSON.stringify(expected),
+        JSON.stringify(text ?? null),
+      );
       session.closeDocument(document);
     }
+    // Left alone, the gap that opens a host line leaves the document as a
+    // server gets it without a peer: the line starts after the host text.
+    session.setPeerControl({ mode: "null", onlyWhenContentIncludes: "echo kept" });
+    const kept = session.open(
+      "interpolation-kept.nix",
+      "nix",
+      nix("echo kept", "${pkgs.hello}/bin/hello"),
+    );
+    report.check(
+      GROUP,
+      "a gap opening a host line left alone leaves the document as it is",
+      "opening a host line",
+      JSON.stringify("\n    echo kept\n/bin/hello\n  "),
+      JSON.stringify((await prepared(kept)).text ?? null),
+    );
+    session.closeDocument(kept);
+    session.setPeerControl({});
+  } finally {
+    await session.close();
+  }
+  await runLinePrefixes(report, options);
+}
+
+// Markdown fences combined into one document, so the host text between them
+// is a gap -- and, in a quoted fence, the `> ` before each of its lines.
+const combinedFences = `(fenced_code_block
+  (info_string (language) @injection.language)
+  (code_fence_content) @injection.content
+  (#set! injection.combined))
+`;
+
+/**
+ * A line prefix between the pieces of a combined injection reads to kakehashi
+ * as an interpolation opening a host line does, so it is presented as a gap
+ * too. The peer's rule fills what starts with `${` and so leaves it alone, and
+ * the document must then be prepared as if the prefix were not presented: its
+ * opening blank line dropped though it lies beside such a gap, each fence
+ * dedented, the blank line before the closing fence kept beside the gap the
+ * fences are.
+ */
+async function runLinePrefixes(report: Report, options: ContractOptions): Promise<void> {
+  const session = await Session.start({
+    kakehashi: options.kakehashi,
+    experimental: true,
+    peer: "tsudoi",
+    servers: [
+      {
+        name: "sink",
+        command: [process.execPath, join(harnessRoot, "lib", "sink.ts")],
+        languages: ["bash"],
+      },
+    ],
+    hosts: ["markdown"],
+    injections: { markdown: combinedFences },
+    artifacts: options.artifacts,
+    label: "contract-prefixes",
+  });
+  try {
+    const text =
+      "> ```bash\n>\n>   echo one\n>   echo two\n>\n> ```\n\n```bash\n  echo three\n```\n";
+    const document = session.open("quoted-fences.md", "markdown", text);
+    const request = await session.client.waitFor(
+      () =>
+        session
+          .prepareRequests()
+          .find((entry) => entry.params?.hostTextDocument.uri === document.uri),
+      options.patienceMs,
+    );
+    const segments = request?.params?.segments ?? [];
+    const scenario = "a line prefix between captures is a gap the peer leaves alone";
+    report.check(
+      GROUP,
+      scenario,
+      "presented",
+      JSON.stringify(["> ", "> ", ">", "> ```\n\n```bash\n"]),
+      JSON.stringify(
+        segments.filter((segment) => segment.type === "gap").map((gap) => gap.content),
+      ),
+    );
+    report.check(
+      GROUP,
+      scenario,
+      "left alone",
+      JSON.stringify([null, null, null, null]),
+      JSON.stringify(
+        (answered(request ?? ({} as PeerEntry)) ?? [])
+          .filter((_, index) => segments[index]?.type === "gap")
+          .map((segment) => segment.content ?? null),
+      ),
+    );
+    const uri = request?.params?.textDocument.uri ?? "";
+    const sent = await session.client.waitFor(
+      () => session.downstreamTexts().findLast((one) => one.uri === uri)?.text,
+      options.patienceMs,
+    );
+    report.check(
+      GROUP,
+      scenario,
+      "prepared as without it",
+      JSON.stringify("echo one\necho two\n\n\n\n\necho three\n"),
+      JSON.stringify(sent ?? null),
+    );
+    session.closeDocument(document);
   } finally {
     await session.close();
   }

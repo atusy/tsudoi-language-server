@@ -1,7 +1,7 @@
 // Deviations already examined, each with its class, so a re-run reports what
 // is new and what went away rather than the same list again.
 //
-// Recorded against kakehashi 97121adfbc (feat/prepare-8-completion-resolve-edits).
+// Recorded against kakehashi dc88ac96de (feat/prepare-9-line-start-gaps).
 
 export type DeviationClass =
   /** kakehashi does something its own protocol document says it does not. */
@@ -113,13 +113,5 @@ export const knownDeviations: readonly Known[] = [
     scenario: /^edits that change the peer's answer$|^peer |^edit while/,
     variant: /: (definition|diagnostics \(pull\))$/,
     observed: /redeclared|^\(nothing\)$/,
-  },
-  {
-    id: "gap-opening-a-host-line",
-    class: "by design",
-    note: "An interpolation with nothing injected before it on its host line (`${pkgs.hello}/bin/hello` at column 0) is stripped from the virtual document as a line prefix is and never presented as a gap, so no rule can give it a placeholder: the server sees `/bin/hello`, with a peer as without one. The protocol document records it (The Request, and Considered Options: presenting stripped host text as gaps); after the line's indentation the same interpolation is a gap.",
-    group: /^contract$/,
-    scenario: /^an interpolation is presented as a gap$/,
-    variant: /^opening a host line$/,
   },
 ];

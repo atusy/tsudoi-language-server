@@ -100,9 +100,13 @@ completion item's edit, the code a formatting or a rename leaves.
   the package kept a gap, the text must also be, to the letter, the one the segments spell by the
   rule kakehashi's protocol document states — written out in the harness apart from the package,
   since a peer has nothing else to tell where the virtual document's lines start. Three Nix
-  strings then show which interpolations are gaps: one after text on its line, one after the
-  line's indentation, and one opening a host line, which kakehashi strips as it strips a line
-  prefix (the protocol document records that one).
+  strings then show that every interpolation is a gap and takes the peer's placeholder: one after
+  text on its line, one after the line's indentation, and one opening a host line, which stands
+  as nothing in the virtual document; left alone, that last one leaves the document as a server
+  gets it without a peer. Last, two Markdown fences combined by a query of the harness's own, one
+  of them quoted: the `> ` before each of its lines is a gap as well, the peer's rule leaves it
+  alone, and the document must be prepared as if it were not presented — its opening blank line
+  dropped, each fence dedented.
 
 The recording proxy is what makes "no unprepared text reaches a server" checkable: the texts each
 server was sent are read from its log, not inferred from answers.

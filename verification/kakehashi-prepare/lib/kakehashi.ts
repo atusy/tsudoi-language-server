@@ -63,6 +63,8 @@ export interface SessionOptions {
   readonly hosts: readonly string[];
   /** Files written into the workspace before start (go.mod and the like). */
   readonly files?: Readonly<Record<string, string>>;
+  /** An injection query per host language, in place of the installed one. */
+  readonly injections?: Readonly<Record<string, string>>;
   /** Where logs are kept after the session; a temporary directory otherwise. */
   readonly artifacts?: string;
   readonly label: string;
@@ -228,6 +230,9 @@ export class Session {
       mkdirSync(dirname(join(this.root, name)), { recursive: true });
       writeFileSync(join(this.root, name), text);
     }
+    for (const [host, query] of Object.entries(options.injections ?? {})) {
+      writeFileSync(join(this.root, `${host}.injections.scm`), query);
+    }
     this.#keepLogs = options.artifacts !== undefined;
     this.logs = options.artifacts ?? mkdtempSync(join(tmpdir(), "kakehashi-prepare-logs-"));
     mkdirSync(this.logs, { recursive: true });
@@ -296,6 +301,14 @@ export class Session {
             );
           }
         }
+      }
+      if (this.options.injections?.[host] !== undefined) {
+        lines.push(
+          `[[languages.${host}.queries]]`,
+          `path = ${tomlString(join(this.root, `${host}.injections.scm`))}`,
+          'kind = "injections"',
+          "",
+        );
       }
       // Regions no scenario looks at: prose inlines in Markdown, comments in Nix.
       for (const noise of ["markdown_inline", "comment", "regex"]) {
