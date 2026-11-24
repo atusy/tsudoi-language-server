@@ -394,6 +394,205 @@ describe("gap", () => {
   });
 });
 
+describe("host text opening a line", () => {
+  // kakehashi presents host text with nothing injected before it on its line
+  // as a gap that stands as nothing: an interpolation written at column 0,
+  // and just as much a line prefix between captures (`///`, a quote's `> `).
+  const interpolation = (gap: { content: string }) =>
+    gap.content.startsWith("${") ? "PH" : undefined;
+
+  /** The same request with such gaps not presented, as kakehashi once sent it. */
+  function unpresented(pieces: readonly Piece[], isPrefix: (gap: string) => boolean): Piece[] {
+    const merged: Piece[] = [];
+    for (const piece of pieces) {
+      if (typeof piece !== "string" && isPrefix(piece.gap)) continue;
+      const last = merged.at(-1);
+      if (typeof piece === "string" && typeof last === "string")
+        merged[merged.length - 1] = last + piece;
+      else merged.push(piece);
+    }
+    return merged;
+  }
+
+  test("left alone, the document is prepared as if the gap were not presented", () => {
+    const comments: Piece[] = [
+      " # Usage\n",
+      { gap: "///" },
+      "\n",
+      { gap: "///" },
+      " Call it.\n",
+      { gap: "///" },
+      "\n",
+    ];
+
+    expect(prepared(comments)).toBe("# Usage\n\nCall it.\n");
+    expect(prepare(comments)).toEqual({
+      segments: [
+        { type: "content", changes: dedent(1, 0) },
+        { type: "gap" },
+        { type: "content" },
+        { type: "gap" },
+        { type: "content", changes: dedent(1, 0) },
+        { type: "gap" },
+        { type: "content", changes: [remove(0, 0, 1, 0)] },
+      ],
+    });
+  });
+
+  test("blank lines the gaps part are deleted by a change in each segment", () => {
+    const pieces: Piece[] = [
+      { gap: "///" },
+      "\n",
+      { gap: "///" },
+      "\n",
+      { gap: "///" },
+      "  a\n",
+      { gap: "///" },
+      "\n",
+      { gap: "///" },
+      "  ",
+    ];
+
+    expect(prepared(pieces)).toBe("a\n");
+    expect(prepare(pieces)).toEqual({
+      segments: [
+        { type: "gap" },
+        { type: "content", changes: [remove(0, 0, 1, 0)] },
+        { type: "gap" },
+        { type: "content", changes: [remove(0, 0, 1, 0)] },
+        { type: "gap" },
+        { type: "content", changes: dedent(2, 0) },
+        { type: "gap" },
+        { type: "content", changes: [remove(0, 0, 1, 0)] },
+        { type: "gap" },
+        { type: "content", changes: [remove(0, 0, 0, 2)] },
+      ],
+    });
+  });
+
+  test("a quoted fence combined with another keeps its inner blank line beside the fences", () => {
+    const pieces: Piece[] = [
+      "\n",
+      { gap: "> " },
+      "  echo one\n",
+      { gap: "> " },
+      "  echo two\n",
+      { gap: ">" },
+      "\n",
+      { gap: "> ```\n\n```bash\n" },
+      "  echo three\n",
+    ];
+
+    expect(prepared(pieces)).toBe("echo one\necho two\n\n\n\n\necho three\n");
+    expect(prepared(pieces)).toBe(prepared(unpresented(pieces, (gap) => /^> ?$/.test(gap))));
+  });
+
+  test("a rule sees it and decides by its text", () => {
+    const pieces: Piece[] = [
+      "\necho start\n",
+      { gap: "${pkgs.hello}" },
+      "/bin/hello\necho ",
+      { gap: "${name}" },
+      " done\n",
+    ];
+
+    expect(prepared(pieces)).toBe("echo start\n/bin/hello\necho         done\n");
+    expect(prepared(pieces, { gap: interpolation })).toBe(
+      "echo start\nPH/bin/hello\necho PH done\n",
+    );
+    expect(prepared([" a\n", { gap: "///" }, " b\n"], { gap: interpolation })).toBe("a\nb\n");
+  });
+
+  test("an empty fill leaves it alone as well", () => {
+    expect(prepared(["a\n", { gap: "${x}" }, "\n"], { gap: "" })).toBe("a\n");
+  });
+
+  test("blank lines beside one a rule filled stay", () => {
+    expect(prepared(["a\n", { gap: "${x}" }, "\n"], { gap: interpolation })).toBe("a\nPH\n");
+    expect(prepared(["\n", { gap: "${x}" }, "a\n"], { gap: interpolation })).toBe("\nPHa\n");
+    expect(prepared(["a\n", { gap: "${x}" }, "\n"])).toBe("a\n");
+    expect(prepared(["\n", { gap: "${x}" }, "a\n"])).toBe("a\n");
+  });
+
+  test("text after one a rule filled is the rest of the placeholder's line", () => {
+    expect(prepared(["  a\n", { gap: "${x}" }, "  b\n"], { gap: interpolation })).toBe(
+      "a\nPH  b\n",
+    );
+    expect(prepared(["  a\n", { gap: "${x}" }, "  b\n"])).toBe("a\nb\n");
+  });
+
+  test("no fill goes between a CR and an LF the virtual document reads as one line break", () => {
+    // A host line ended by a lone CR, then stripped text before a line that
+    // holds only its LF: kakehashi refuses a replacement there.
+    expect(prepare(["x\r", { gap: "${a}" }, "\ny"], { gap: interpolation })).toBeNull();
+    // ...and that line break goes in both its segments or in neither.
+    expect(prepare(["\r", { gap: "///" }, "\n", { gap: "///" }, "a\n"])).toEqual({
+      segments: [
+        { type: "content", changes: [remove(0, 0, 1, 0)] },
+        { type: "gap" },
+        { type: "content", changes: [remove(0, 0, 1, 0)] },
+        { type: "gap" },
+        { type: "content" },
+      ],
+    });
+  });
+
+  test("generated documents prepare alike with their line prefixes presented and not", () => {
+    let state = 7;
+    const next = (): number => {
+      state = (Math.imul(state, 1103515245) + 12345) >>> 0;
+      return state / 4294967296;
+    };
+    const pick = <T>(from: readonly T[]): T => from[Math.floor(next() * from.length)] as T;
+    const fill = (gap: { content: string }) =>
+      gap.content.startsWith("${") ? pick(["0", "", "x\ny"]) : undefined;
+    let compared = 0;
+    for (let round = 0; round < 3000; round++) {
+      const eol = pick(["\n", "\n", "\r\n", "\r"]);
+      const pieces: Piece[] = [];
+      const push = (piece: Piece): void => {
+        const last = pieces.at(-1);
+        if (typeof piece === "string" && typeof last === "string")
+          pieces[pieces.length - 1] = last + piece;
+        else pieces.push(piece);
+      };
+      const lines = 1 + Math.floor(next() * 6);
+      for (let line = 0; line < lines; line++) {
+        // A prefix opens a line only after a line break, or first of all.
+        if (next() < 0.6) push({ gap: "///" });
+        const indent = pick(["", " ", "  ", "\t", "    "]);
+        const kind = next();
+        if (kind < 0.25) push(indent);
+        else if (kind < 0.8) push(`${indent}text`);
+        else {
+          push(`${indent}a = `);
+          push({ gap: pick(["${x}", "${\n  y\n}"]) });
+        }
+        if (line < lines - 1 || next() < 0.7) push(eol);
+      }
+      // Two prefixes side by side are one gap to kakehashi, as is one beside
+      // a gap it shows: only a prefix between content is on its own.
+      const alone = pieces.every(
+        (piece, index) =>
+          typeof piece === "string" ||
+          (typeof pieces[index - 1] !== "object" && typeof pieces[index + 1] !== "object"),
+      );
+      if (!alone) continue;
+      const seed = state;
+      const presented = prepared(pieces, { gap: fill });
+      state = seed;
+      expect(presented).toBe(
+        prepared(
+          unpresented(pieces, (gap) => gap === "///"),
+          { gap: fill },
+        ),
+      );
+      compared++;
+    }
+    expect(compared).toBeGreaterThan(1000);
+  });
+});
+
 describe("languages", () => {
   const options: PrepareOptions = {
     gap: "0",
