@@ -118,6 +118,14 @@ kept gap that holds a line break separates the content before it from the conten
 each side is dedented on its own**, as each host string is. A filled gap joins its sides into one
 text.
 
+**A line prefix can be a gap as well.** kakehashi presents every host text between the pieces of
+a combined injection, and it cannot tell what that text is: an interpolation written at column 0
+(`${pkgs.hello}/bin/hello`) and the `///` before each line of doc comments combined into one
+document reach a `gap` rule alike, as gaps that stand as nothing in the virtual document. Decide
+by `content`. A string for `gap` fills every one of them, prefixes included, so prefer a function
+wherever a host language has both. Left alone such a gap costs nothing: the document is prepared
+exactly as if it were not there, its edge lines and its indentation read across it.
+
 ## What bounds it
 
 The answer is **a function of the request and the options alone**. Nothing is remembered between
@@ -130,9 +138,11 @@ the document unsent, never sent unprepared. This package therefore emits nothing
 - **Only spaces and tabs are indentation**, and only at the start of a line. Text after a gap on
   the same line is never dedented.
 - **Blank lines beside a gap stay**: only the edges of the whole document are trimmed, so the
-  line break opening the _second_ of two combined strings remains.
+  line break opening the _second_ of two combined strings remains. A gap that stands as nothing
+  and is left unfilled is no such gap; one a rule filled is.
 - **A fill that would join a lone CR and an LF into one line break is not used** (the gap is
-  kept), and a whitespace-only line between a lone CR and an LF keeps its whitespace.
+  kept), nor one for host text between a CR and an LF the virtual document reads as one line
+  break, and a whitespace-only line between a lone CR and an LF keeps its whitespace.
 - **A request it cannot read is refused** with an error rather than answered: an error tells
   kakehashi the peer failed, where `null` would say "send it as it is".
 
@@ -141,13 +151,12 @@ gap's host text, not what the virtual document holds for it. kakehashi's protoco
 how the segments spell that document, and this package follows it: a gap that continues a line of
 content stands as spaces up to its first line break, a gap that opens a line as nothing there, and
 after a line break only the gap's line breaks remain. So content after a gap that holds a line
-break starts a line.
+break starts a line, and so does content after a gap that opens a line and holds none.
 
-Two limits come from the protocol rather than from this package. An interpolation with nothing
-injected before it on its host line (`${pkgs.hello}/bin/hello` written at column 0) is not a gap:
-kakehashi strips it as it strips a line prefix, with or without a peer, so no `gap` rule sees it.
-Where the host injects the line's indentation too, as an indented Nix string does, the
-interpolation is a gap like any other. And kakehashi closes edit-producing methods (completion,
+Two limits come from the protocol rather than from this package. Which line prefixes a `gap`
+rule sees follows the grammar's shape: between the pieces of a combined injection each one is a
+gap, while a region captured whole (a fence alone in a blockquote) is one content segment whose
+`> ` kakehashi strips unseen. And kakehashi closes edit-producing methods (completion,
 formatting, rename, code actions) on a prepared document that has gaps.
 
 ## It needs tsudoi at run time

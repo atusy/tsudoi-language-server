@@ -514,8 +514,12 @@ describe("host text opening a line", () => {
     expect(prepared(["\n", { gap: "${x}" }, "a\n"])).toBe("a\n");
   });
 
-  test("text after one a rule filled is the rest of the placeholder's line", () => {
+  test("a line one a rule filled opens starts with the placeholder, at no indentation", () => {
+    // The placeholder is the line's first text, so the lines share nothing.
     expect(prepared(["  a\n", { gap: "${x}" }, "  b\n"], { gap: interpolation })).toBe(
+      "  a\nPH  b\n",
+    );
+    expect(prepared(["  a\n  ", { gap: "${x}" }, "  b\n"], { gap: interpolation })).toBe(
       "a\nPH  b\n",
     );
     expect(prepared(["  a\n", { gap: "${x}" }, "  b\n"])).toBe("a\nb\n");

@@ -4,8 +4,9 @@
  *
  * kakehashi sends the document as ordered segments -- `content` (injected text)
  * and `gap` (host text between the pieces of a combined injection, such as a
- * Nix interpolation) -- and keeps every coordinate itself. The answer may only
- * do what kakehashi can map back:
+ * Nix interpolation, and just as much a line prefix between them, such as a
+ * doc comment's `///`) -- and keeps every coordinate itself. The answer may
+ * only do what kakehashi can map back:
  *
  * - delete leading spaces and tabs of a content line (the dedent);
  * - delete whole blank lines at the document's edges, with the indentation of
@@ -14,7 +15,10 @@
  *
  * Which whitespace leads a line, and which lines are whole, is told by the
  * virtual document, and the request spells that document without showing it:
- * `standsFor` is the protocol's rule for what a gap is there.
+ * `standsFor` is the protocol's rule for what a gap is there. Host text that
+ * opens a line stands as nothing, and left unfilled such a gap is in neither
+ * document: kakehashi's rules read through it, so the content on both its
+ * sides is answered as one stretch (`stretchesOf`).
  *
  * Everything else is refused by kakehashi, and a refused answer leaves the
  * document unsent. So this module never emits a change it is not sure of: where
@@ -62,7 +66,9 @@ export interface Gap {
 /**
  * What a gap becomes: the same text for every gap, or a function of the gap.
  * `undefined` keeps the gap as kakehashi presents it -- whitespace as wide as
- * the host text, its line breaks kept.
+ * the host text, its line breaks kept, or nothing at all where the host text
+ * opens a line. A line prefix between captures is a gap too: a rule tells it
+ * from an interpolation by its `content`.
  */
 export type GapFill = string | ((gap: Gap) => string | undefined);
 
@@ -181,6 +187,18 @@ function ruleFor(languageId: string, options: PrepareOptions): ResolvedRule {
 }
 
 /**
+ * Whether the gap at `index` has no width in the virtual document: host text
+ * that opens a line and holds no line break (an interpolation written at
+ * column 0, a line prefix between captures).
+ */
+function standsAsNothing(segments: readonly VirtualDocumentSegment[], index: number): boolean {
+  const segment = segments[index];
+  return (
+    segment?.type === "gap" && standsFor(segment.content, continuesALine(segments, index)) === ""
+  );
+}
+
+/**
  * The gaps' fills, `undefined` for one that is kept.
  *
  * A fill is dropped when it would put a lone CR right before an LF: the two
@@ -219,9 +237,105 @@ function fillsFor(
         ? before.endsWith("\r") && after.startsWith("\n")
         : (before.endsWith("\r") && filled.startsWith("\n")) ||
           (filled.endsWith("\r") && after.startsWith("\n"));
-    if (joins) fills[index] = undefined;
+    // A gap standing as nothing between a CR and an LF sits inside what the
+    // virtual document reads as one line break: kakehashi takes no text there.
+    const parts =
+      filled !== "" &&
+      standsAsNothing(segments, index) &&
+      before.endsWith("\r") &&
+      after.startsWith("\n");
+    if (joins || parts) fills[index] = undefined;
   }
   return fills;
+}
+
+/** A content segment of the request, and where it starts in its stretch. */
+interface Part {
+  readonly index: number;
+  readonly start: number;
+}
+
+/**
+ * A segment as kakehashi's rules read the request: a gap that stands for
+ * something, or a stretch of content -- the content segments parted only by
+ * gaps that leave nothing (no width in the virtual document, and no fill).
+ */
+interface Stretch {
+  readonly segment: VirtualDocumentSegment;
+  readonly fill: string | undefined;
+  /** The content segments it is made of; none for a gap. */
+  readonly parts: readonly Part[];
+}
+
+/**
+ * The request as kakehashi validates an answer to it. A gap that leaves
+ * nothing is in neither document, so the rules read through it: the blank
+ * lines beside it are where they would be without it, at the document's edge
+ * or not, and the indentation on both its sides is shared or not as one text.
+ */
+function stretchesOf(
+  segments: readonly VirtualDocumentSegment[],
+  fills: readonly (string | undefined)[],
+): Stretch[] {
+  const leavesNothing = (index: number): boolean =>
+    standsAsNothing(segments, index) && (fills[index] ?? "") === "";
+  const stretches: { segment: VirtualDocumentSegment; fill: string | undefined; parts: Part[] }[] =
+    [];
+  for (const [index, segment] of segments.entries()) {
+    if (segment.type === "gap") {
+      if (!leavesNothing(index)) stretches.push({ segment, fill: fills[index], parts: [] });
+      continue;
+    }
+    const last = stretches.at(-1);
+    if (last !== undefined && last.parts.length > 0 && index > 0 && leavesNothing(index - 1)) {
+      last.parts.push({ index, start: last.segment.content.length });
+      last.segment = { type: "content", content: last.segment.content + segment.content };
+    } else {
+      stretches.push({ segment, fill: undefined, parts: [{ index, start: 0 }] });
+    }
+  }
+  return stretches;
+}
+
+/** The line and column of `offset` among `lines`. */
+function positionAt(lines: readonly Line[], offset: number): Position {
+  let line = lines.length - 1;
+  while (line > 0 && (lines[line]?.start ?? 0) > offset) line--;
+  return { line, character: offset - (lines[line]?.start ?? 0) };
+}
+
+/**
+ * A stretch's changes as changes to the segments it is made of, each cut
+ * where it crosses from one into the next: a change stays in its segment.
+ */
+function changesByPart(
+  segments: readonly VirtualDocumentSegment[],
+  stretch: Stretch,
+  changes: readonly TextEdit[],
+): Map<number, TextEdit[]> {
+  const lines = linesOf(stretch.segment.content);
+  const offsetOf = (position: Position): number =>
+    (lines[position.line]?.start ?? stretch.segment.content.length) + position.character;
+  const byPart = new Map<number, TextEdit[]>();
+  for (const part of stretch.parts) {
+    const content = segments[part.index]?.content ?? "";
+    const partLines = linesOf(content);
+    const own: TextEdit[] = [];
+    for (const change of changes) {
+      const start = Math.max(offsetOf(change.range.start), part.start);
+      const end = Math.min(offsetOf(change.range.end), part.start + content.length);
+      if (start >= end) continue;
+      own.push({
+        range: {
+          start: positionAt(partLines, start - part.start),
+          end: positionAt(partLines, end - part.start),
+        },
+        newText: "",
+      });
+    }
+    byPart.set(part.index, own);
+  }
+  return byPart;
 }
 
 /**
@@ -442,7 +556,12 @@ export function prepareSegments(
 ): VirtualDocumentPrepareResult {
   const { segments } = params;
   const rule = ruleFor(params.textDocument.languageId, options);
-  const shown = new Presentation(segments, fillsFor(params, rule.gap));
+  const fills = fillsFor(params, rule.gap);
+  const stretches = stretchesOf(segments, fills);
+  const shown = new Presentation(
+    stretches.map((stretch) => stretch.segment),
+    stretches.map((stretch) => stretch.fill),
+  );
 
   // A document of whitespace alone keeps its lines: they are where the user is
   // about to type, and a deleted line has no position downstream.
@@ -452,20 +571,25 @@ export function prepareSegments(
   if (rule.trimEdges && hasText) trimTrailingLines(shown, trimLeadingLines(shown));
   if (rule.dedent && hasText) dedent(shown);
 
+  const changes = new Map<number, TextEdit[]>();
+  for (const [at, stretch] of stretches.entries()) {
+    const own = (shown.changes[at] ?? []).toSorted(
+      (a, b) =>
+        a.range.start.line - b.range.start.line ||
+        a.range.start.character - b.range.start.character,
+    );
+    for (const [index, cut] of changesByPart(segments, stretch, own)) changes.set(index, cut);
+  }
   const changed =
-    shown.changes.some((own) => own.length > 0) || shown.fills.some((fill) => fill !== undefined);
+    [...changes.values()].some((own) => own.length > 0) || fills.some((fill) => fill !== undefined);
   if (!changed) return null;
   return {
     segments: segments.map((segment, index): PreparedSegment => {
       if (segment.type === "gap") {
-        const filled = shown.fills[index];
+        const filled = fills[index];
         return filled === undefined ? { type: "gap" } : { type: "gap", content: filled };
       }
-      const own = (shown.changes[index] ?? []).toSorted(
-        (a, b) =>
-          a.range.start.line - b.range.start.line ||
-          a.range.start.character - b.range.start.character,
-      );
+      const own = changes.get(index) ?? [];
       return own.length === 0 ? { type: "content" } : { type: "content", changes: own };
     }),
   };
